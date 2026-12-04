@@ -22,7 +22,6 @@ if (!fs.existsSync(UPLOAD_DIR)) {
     fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
-// In-memory storage for bookings
 const bookings: BookingData[] = [];
 
 /* -----------------------------
@@ -42,9 +41,6 @@ const formatDateTime = (dateStr?: string | null, fallback = 'N/A') => {
 
 const LOGO_PATH = path.resolve(__dirname, '../assets/logo.png');
 
-/* -----------------------------
-   Nodemailer Transporter
---------------------------------*/
 const createTransporter = () => {
     if (!process.env.EMAIL_HOST || !process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
         throw new Error('Missing email configuration in environment variables');
@@ -64,9 +60,6 @@ const createTransporter = () => {
     });
 };
 
-/* -----------------------------
-   Create ZIP of uploaded documents
---------------------------------*/
 export const createDocumentsZip = async (booking: BookingData): Promise<string | null> => {
     try {
         const filesToZip: string[] = [];
@@ -90,15 +83,12 @@ export const createDocumentsZip = async (booking: BookingData): Promise<string |
         const zipFileName = `${booking.idNumber}_documents.zip`;
         const zipPath = path.join(UPLOAD_DIR, zipFileName);
 
-        // Add files to zip with proper names
         filesToZip.forEach(filePath => {
             const fileName = path.basename(filePath);
             zip.addLocalFile(filePath, undefined, fileName);
         });
 
-        // Write zip file
         zip.writeZip(zipPath);
-
         console.log(`ZIP created: ${zipPath}`);
         return zipPath;
 
@@ -108,12 +98,8 @@ export const createDocumentsZip = async (booking: BookingData): Promise<string |
     }
 };
 
-/* -----------------------------
-   Create Booking
---------------------------------*/
 export const createBooking = async (req: Request, res: Response) => {
     try {
-        // Get files from multer - using any[] because we're using .any()
         const files = req.files as any[];
 
         console.log('📁 Files received:', files?.length || 0);
@@ -123,7 +109,6 @@ export const createBooking = async (req: Request, res: Response) => {
             });
         }
 
-        // Helper to find file by field name (supports both naming conventions)
         const findFile = (fieldNames: string[]) => {
             if (!files || !Array.isArray(files)) return undefined;
             for (const fieldName of fieldNames) {
@@ -133,7 +118,19 @@ export const createBooking = async (req: Request, res: Response) => {
             return undefined;
         };
 
-        // ✅ FIXED: All estimate fields + agent reference code included
+        const statutoryAccepted =
+            req.body.statutoryDeclarationAccepted === 'true' ||
+            req.body.statutoryDeclarationAccepted === true;
+
+        // ✅ NEW — hard guard before creating the agent booking
+        if (!statutoryAccepted) {
+            return res.status(400).json({
+                success: false,
+                error:
+                    'You must accept the Statutory Declaration terms before signing.',
+            });
+        }
+
         const bookingData: BookingData = {
             customerName: req.body.customerName,
             email: req.body.email,
@@ -149,17 +146,20 @@ export const createBooking = async (req: Request, res: Response) => {
             idType: req.body.idType,
             termsAccepted: req.body.termsAccepted === 'true' || req.body.termsAccepted === true,
 
-            // ✅ Agent reference code (validated by route middleware)
             agentReferenceCode: req.body.agentReferenceCode,
 
-            // ✅ Estimate fields from frontend
+            // ✅ NEW — Statutory Declaration acceptance + audit timestamp
+            statutoryDeclarationAccepted: statutoryAccepted,
+            statutoryDeclarationAcceptedAt: statutoryAccepted
+                ? new Date().toISOString()
+                : undefined,
+
             periodCategory: req.body.periodCategory || undefined,
             dailyRate: req.body.dailyRate ? Number(req.body.dailyRate) : undefined,
             estimatedTotal: req.body.estimatedTotal ? Number(req.body.estimatedTotal) : undefined,
             rentalDays: req.body.rentalDays ? Number(req.body.rentalDays) : undefined,
         };
 
-        // Validate essential fields
         const requiredFields = [
             'customerName', 'email', 'phone', 'pickupDate', 'returnDate',
             'carType', 'pickupLocation', 'idNumber', 'idType', 'agentReferenceCode'
@@ -180,11 +180,9 @@ export const createBooking = async (req: Request, res: Response) => {
             });
         }
 
-        // Generate booking ID
         const bookingId = `V1-${Date.now().toString().slice(-8)}`;
         const status = 'confirmed';
 
-        // Find files using both possible field names
         const idDocFile = findFile(['idDocument', 'idDoc']);
         const drivingLicenseFile = findFile(['drivingLicense', 'drivingLicence']);
         const depositProofFile = findFile(['depositProof']);
@@ -205,7 +203,6 @@ export const createBooking = async (req: Request, res: Response) => {
             await appendBookingToExcel(bookingWithId);
         } catch (excelError) {
             console.error(`⚠️ Excel append failed for ${bookingId}:`, excelError);
-            // Don't block the booking flow — just log the error
         }
 
         console.log(`📝 New Agent booking created: ${bookingId} [${bookingData.agentReferenceCode}] for ${bookingData.customerName}`);
@@ -215,7 +212,6 @@ export const createBooking = async (req: Request, res: Response) => {
             depositProof: !!depositProofFile
         });
 
-        // Respond immediately
         res.status(201).json({
             success: true,
             message: 'Booking created successfully',
@@ -233,8 +229,13 @@ export const createBooking = async (req: Request, res: Response) => {
                 idType: bookingData.idType,
                 status,
 
-                // ✅ Agent reference code
                 agentReferenceCode: bookingData.agentReferenceCode,
+
+                // ✅ NEW
+                statutoryDeclarationAccepted:
+                    bookingData.statutoryDeclarationAccepted,
+                statutoryDeclarationAcceptedAt:
+                    bookingData.statutoryDeclarationAcceptedAt,
 
                 periodCategory: bookingData.periodCategory,
                 dailyRate: bookingData.dailyRate,
@@ -249,7 +250,6 @@ export const createBooking = async (req: Request, res: Response) => {
             }
         });
 
-        // Send emails in background
         setTimeout(async () => {
             try {
                 const zipPath = await createDocumentsZip(bookingWithId);
@@ -278,7 +278,6 @@ export const createBooking = async (req: Request, res: Response) => {
     }
 };
 
-
 /* -----------------------------
    Enhanced PDF Generation — Corporate Grade (2-page max)
 --------------------------------*/
@@ -302,9 +301,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         doc.on('error', reject);
         doc.on('end', () => resolve(Buffer.concat(buffers)));
 
-        // ============================================================
-        // COLOR PALETTE
-        // ============================================================
         const PRIMARY = '#FF6B35';
         const SECONDARY = '#FF8B35';
         const DARK = '#1a1a2e';
@@ -319,14 +315,10 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         const margin = 50;
         const contentWidth = pageWidth - margin * 2;
 
-        // ============================================================
-        // HEADER BAND
-        // ============================================================
         const headerHeight = 130;
         doc.rect(0, 0, pageWidth, headerHeight).fill(PRIMARY);
         doc.rect(pageWidth * 0.5, 0, pageWidth * 0.5, headerHeight).fill(SECONDARY);
 
-        // Divider — moved to 55% so the RIGHT side has plenty of room
         const dividerX = pageWidth * 0.55;
         doc.moveTo(dividerX, 20)
             .lineTo(dividerX, headerHeight - 20)
@@ -334,7 +326,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             .strokeColor('rgba(255,255,255,0.35)')
             .stroke();
 
-        // Logo
         const logoSize = 60;
         const logoX = margin;
         const logoY = (headerHeight - logoSize) / 2 + 2;
@@ -355,7 +346,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             }
         }
 
-        // LEFT SIDE: Company info (smaller font, tighter spacing)
         const leftBlockX = logoX + logoSize + 12;
         const leftBlockWidth = dividerX - leftBlockX - 10;
 
@@ -389,7 +379,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
                 lineBreak: false,
             });
 
-        // RIGHT SIDE: Document title (right-aligned, plenty of width)
         const rightBlockX = dividerX + 12;
         const rightBlockWidth = pageWidth - rightBlockX - margin;
 
@@ -420,15 +409,10 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
                 lineBreak: false,
             });
 
-        // Start content below the header
         let y = headerHeight + 22;
 
-        // ============================================================
-        // HELPERS — Compact versions to fit 2 pages
-        // ============================================================
         const checkPageBreak = (needed: number) => {
             if (y + needed > pageHeight - 55) {
-                // Only add page if we're still on page 1; otherwise allow page 2 overflow
                 if (doc.bufferedPageRange().count < 2) {
                     doc.addPage();
                     y = margin;
@@ -476,9 +460,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             y += 16;
         };
 
-        // ============================================================
-        // BOOKING SUMMARY BOX
-        // ============================================================
         const summaryBoxHeight = 78;
         doc.roundedRect(margin, y, contentWidth, summaryBoxHeight, 6)
             .fillAndStroke(LIGHT_BG, BORDER);
@@ -509,9 +490,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         y += summaryBoxHeight + 20;
 
-        // ============================================================
-        // AGENT REFERENCE (highlighted, prominent)
-        // ============================================================
         if (booking.agentReferenceCode) {
             checkPageBreak(60);
 
@@ -542,9 +520,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             y += refBoxHeight + 16;
         }
 
-        // ============================================================
-        // CUSTOMER INFORMATION
-        // ============================================================
         sectionHeader('Customer Information');
         infoRow('Full Name', booking.customerName);
         infoRow('Email Address', booking.email);
@@ -556,9 +531,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         );
         y += 6;
 
-        // ============================================================
-        // RENTAL DETAILS
-        // ============================================================
         sectionHeader('Rental Details');
         infoRow('Vehicle Type', booking.carType);
         infoRow('Pickup Location', booking.pickupLocation || 'Main Office');
@@ -567,9 +539,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         infoRow('Return Date', formatDate(booking.returnDate));
         y += 6;
 
-        // ============================================================
-        // RENTAL ESTIMATE
-        // ============================================================
         if (booking.estimatedTotal || booking.dailyRate) {
             sectionHeader('Rental Estimate');
 
@@ -617,9 +586,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             }
         }
 
-        // ============================================================
-        // DOCUMENT CHECKLIST
-        // ============================================================
         sectionHeader('Document Checklist');
 
         const documents = [
@@ -663,9 +629,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         y += 6;
 
-        // ============================================================
-        // ADDITIONAL NOTES
-        // ============================================================
         if (booking.additionalInfo) {
             sectionHeader('Additional Notes');
 
@@ -685,10 +648,95 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             y += notesHeight + 22;
         }
 
-        // ============================================================
-        // TERMS & CONDITIONS
-        // ============================================================
-        sectionHeader('Terms & Conditions');
+        /* ============================================================
+           ✅ NEW — STATUTORY DECLARATION & ACCEPTANCE
+           ============================================================ */
+        sectionHeader('Statutory Declaration');
+
+        const declarationText =
+            'I declare that: The motor vehicle will be used only for the purpose declared. ' +
+            'The said motor vehicle is in sound and safe condition and is expected to be returned with the same condition. ' +
+            'The rented vehicle shall not be used to push, propel or towing without the written permission from the company. ' +
+            'The renter shall not operate the vehicle in a negligent manner. ' +
+            'The renter shall not operate the vehicle under the influence of alcohol or drugs and will be fully responsible for all expenses relating to the rental car and any other vehicle involved in any type of accident. ' +
+            'In case of minor accidents, the company has to be informed, and because they are not covered by the insurance, the hirer is liable and should pay the repair cost in full. ' +
+            'The motor vehicle will not be used to carriage of passengers for hire or reward. ' +
+            'The motor vehicle will not be used to carry more than the number of passengers declared. ' +
+            'My driving licence has been examined by the car operator. ' +
+            'The hirer is to be liable for any damages incurred during rental period. ' +
+            'The vehicle should not be used to do any illegal activities. ' +
+            'The motor vehicle will only be driven by the persons who have completed the declaration form. ' +
+            'NOTE: ANY EXTENSION BEYOND TWO HOURS WILL BE CHARGED FULL DAY. ' +
+            'In case of an accident, I the hirer commit myself to pay the insurance excess as follows: ' +
+            'KSH 100,000 for other vehicles; KSH 250,000 for Toyota Prado.';
+
+        const declHeight = doc.heightOfString(declarationText, {
+            width: contentWidth - 24,
+        });
+
+        checkPageBreak(declHeight + 80);
+
+        doc.roundedRect(margin, y, contentWidth, declHeight + 14, 5)
+            .fillAndStroke(LIGHT_BG, BORDER);
+
+        doc.fillColor(DARK)
+            .fontSize(7.5)
+            .font('Helvetica')
+            .text(declarationText, margin + 12, y + 7, {
+                width: contentWidth - 24,
+                align: 'justify',
+            });
+
+        y += declHeight + 22;
+
+        const accepted = !!booking.statutoryDeclarationAccepted;
+
+        doc.circle(margin + 5, y + 4, 5)
+            .lineWidth(1.5)
+            .strokeColor(accepted ? SUCCESS : DANGER)
+            .stroke();
+        if (accepted) {
+            doc.fillColor(SUCCESS).circle(margin + 5, y + 4, 5).fill();
+            doc.save();
+            doc.lineWidth(1.4).strokeColor('#ffffff');
+            doc.moveTo(margin + 2.5, y + 4)
+                .lineTo(margin + 4.5, y + 6)
+                .lineTo(margin + 8, y + 1.5)
+                .stroke();
+            doc.restore();
+        }
+
+        doc.fillColor(accepted ? SUCCESS : DANGER)
+            .fontSize(9)
+            .font('Helvetica-Bold')
+            .text(
+                accepted
+                    ? 'I have read, understood, and accepted the Statutory Declaration above.'
+                    : 'Statutory Declaration NOT accepted — booking must not proceed.',
+                margin + 16,
+                y
+            );
+
+        y += 14;
+
+        if (accepted && booking.statutoryDeclarationAcceptedAt) {
+            doc.fillColor(MUTED)
+                .fontSize(7.5)
+                .font('Helvetica')
+                .text(
+                    `Accepted on: ${formatDateTime(booking.statutoryDeclarationAcceptedAt)}`,
+                    margin + 16,
+                    y
+                );
+            y += 12;
+        }
+
+        y += 10;
+
+        /* ============================================================
+           TERMS & CONDITIONS
+           ============================================================ */
+        sectionHeader('Additional Terms & Conditions');
 
         const terms = [
             'Customer must present a valid driver\'s licence and ID/passport at pickup.',
@@ -717,9 +765,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         y += 10;
 
-        // ============================================================
-        // IMPORTANT NOTES BOX
-        // ============================================================
         const importantNotes = [
             'Bring your original ID/passport and driving licence for verification.',
             'Your security deposit receipt must be presented at vehicle pickup.',
@@ -728,7 +773,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         const notesBoxHeight = 24 + importantNotes.length * 13;
 
-        // Force to page 2 if it can't fit on page 1
         checkPageBreak(notesBoxHeight + 20);
 
         doc.roundedRect(margin, y, contentWidth, notesBoxHeight, 6)
@@ -752,9 +796,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         y += notesBoxHeight + 20;
 
-        // ============================================================
-        // CLOSING MESSAGE
-        // ============================================================
         checkPageBreak(50);
 
         doc.fillColor(PRIMARY)
@@ -775,16 +816,12 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
                 { align: 'center', width: pageWidth }
             );
 
-        // ============================================================
-        // FOOTER on every ACTUAL page (with content)
-        // ============================================================
         const range = doc.bufferedPageRange();
         const totalPages = range.count;
 
         for (let i = range.start; i < range.start + range.count; i++) {
             doc.switchToPage(i);
 
-            // Bottom border
             doc.moveTo(margin, pageHeight - 40)
                 .lineTo(pageWidth - margin, pageHeight - 40)
                 .lineWidth(0.5)
@@ -833,6 +870,8 @@ const generateEmailTemplate = (booking: BookingData): string => {
     const dark = '#1a1a2e';
     const lightBg = '#f8f9fa';
 
+    const declarationAccepted = !!booking.statutoryDeclarationAccepted;
+
     return `
 <!DOCTYPE html>
 <html>
@@ -860,6 +899,9 @@ const generateEmailTemplate = (booking: BookingData): string => {
     .btn { display: inline-block; background: linear-gradient(135deg, ${primary}, ${secondary}); color: #fff; padding: 12px 30px; border-radius: 8px; text-decoration: none; font-weight: 600; margin-top: 10px; }
     .footer { text-align: center; padding: 20px; background: ${lightBg}; color: #888; font-size: 13px; border-top: 1px solid #eee; }
     .footer a { color: ${primary}; text-decoration: none; }
+    .declaration-box { background: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 8px; padding: 14px 16px; margin: 16px 0; }
+    .declaration-box .decl-text { font-size: 12px; color: #166534; line-height: 1.5; }
+    .declaration-box .decl-status { margin-top: 10px; font-weight: 700; font-size: 13px; }
     @media (max-width: 480px) {
       .info-row { flex-direction: column; align-items: flex-start; gap: 4px; }
       .info-value { text-align: left; }
@@ -902,18 +944,6 @@ const generateEmailTemplate = (booking: BookingData): string => {
         <div class="info-row"><span class="info-label">Return Date</span><span class="info-value">${formatDate(booking.returnDate)}</span></div>
       </div>
 
-      ${booking.estimatedTotal || booking.dailyRate ? `
-      <div class="section">
-        <div class="section-title">💰 Rental Estimate</div>
-        ${booking.periodCategory ? `<div class="info-row"><span class="info-label">Rate Tier</span><span class="info-value">${
-          booking.periodCategory === 'short' ? '1 day' : '2+ days'
-        }</span></div>` : ''}
-        ${booking.rentalDays ? `<div class="info-row"><span class="info-label">Rental Days</span><span class="info-value">${booking.rentalDays} day${booking.rentalDays === 1 ? '' : 's'}</span></div>` : ''}
-        ${booking.dailyRate ? `<div class="info-row"><span class="info-label">Daily Rate</span><span class="info-value">KES ${booking.dailyRate.toLocaleString()}/day</span></div>` : ''}
-        ${booking.estimatedTotal ? `<div class="info-row" style="background:#fff7ed;padding:10px 12px;border-radius:6px;margin-top:8px;"><span class="info-label" style="color:#9f1239;font-weight:700;">Estimated Total</span><span class="info-value" style="color:#e10b0b;font-size:18px;font-weight:800;">KES ${booking.estimatedTotal.toLocaleString()}</span></div>` : ''}
-      </div>
-      ` : ''}
-
       <div class="section">
         <div class="section-title">👤 Client Information</div>
         <div class="info-row"><span class="info-label">Name</span><span class="info-value">${booking.customerName}</span></div>
@@ -927,6 +957,25 @@ const generateEmailTemplate = (booking: BookingData): string => {
         <div class="info-row"><span class="info-label">ID Document</span><span class="info-value ${booking.idDocumentPath ? 'status-ok' : 'status-pending'}">${booking.idDocumentPath ? '✅ Uploaded' : '⏳ Pending'}</span></div>
         <div class="info-row"><span class="info-label">Driving License</span><span class="info-value ${booking.drivingLicensePath ? 'status-ok' : 'status-pending'}">${booking.drivingLicensePath ? '✅ Uploaded' : '⏳ Pending'}</span></div>
         <div class="info-row"><span class="info-label">Deposit Proof</span><span class="info-value ${booking.depositProofPath ? 'status-ok' : 'status-pending'}">${booking.depositProofPath ? '✅ Uploaded' : '⏳ Pending'}</span></div>
+      </div>
+
+      <!-- ✅ NEW — Statutory Declaration acceptance proof -->
+      <div class="section">
+        <div class="section-title">✅ Statutory Declaration</div>
+        <div class="declaration-box">
+          <div class="decl-text">
+            The renter is liable for any damages incurred during the rental period,
+            including insurance excess: KSH 100,000 for other vehicles; KSH 250,000 for Toyota Prado.
+            The vehicle must only be driven by persons who have completed the declaration form.
+          </div>
+          <div class="decl-status ${declarationAccepted ? 'status-ok' : 'status-pending'}">
+            ${declarationAccepted ? '✅ Declaration Accepted' : '❌ Declaration Not Accepted'}
+          </div>
+          ${declarationAccepted && booking.statutoryDeclarationAcceptedAt ? `
+          <div style="margin-top: 6px; font-size: 12px; color: #64748b;">
+            Accepted on: ${formatDateTime(booking.statutoryDeclarationAcceptedAt)}
+          </div>` : ''}
+        </div>
       </div>
 
       ${booking.additionalInfo ? `
@@ -994,6 +1043,8 @@ export const sendAdminNotification = async (booking: BookingData, zipPath: strin
     const dark = '#1a1a2e';
     const lightBg = '#f8f9fa';
 
+    const declarationAccepted = !!booking.statutoryDeclarationAccepted;
+
     const html = `
 <!DOCTYPE html>
 <html>
@@ -1016,6 +1067,8 @@ export const sendAdminNotification = async (booking: BookingData, zipPath: strin
     .alert-box { background: #fee2e2; border-left: 4px solid #dc2626; padding: 15px; border-radius: 4px; margin: 20px 0; }
     .agent-ref-box { background: #FFF8E7; border: 1.5px dashed #D4AF37; padding: 14px 18px; border-radius: 8px; margin-bottom: 20px; text-align: center; }
     .footer { background: ${lightBg}; padding: 15px; text-align: center; font-size: 12px; color: #6b7280; border-top: 1px solid #eee; }
+    .declaration-box { background: ${declarationAccepted ? '#f0fdf4' : '#fef2f2'}; border: 1.5px solid ${declarationAccepted ? '#bbf7d0' : '#fecaca'}; border-radius: 8px; padding: 14px 16px; margin: 16px 0; }
+    .declaration-box .decl-status { font-weight: 700; font-size: 13px; color: ${declarationAccepted ? '#166534' : '#991b1b'}; }
     @media (max-width: 480px) {
       .info-row { flex-direction: column; align-items: flex-start; gap: 4px; }
       .info-value { text-align: left; }
@@ -1029,7 +1082,7 @@ export const sendAdminNotification = async (booking: BookingData, zipPath: strin
          alt="Vision One Services Logo"
          width="100" height="100"
          style="display: block; margin: 0 auto 12px; width: 90px; height: 90px; object-fit: contain; background: #fff; border-radius: 50%; padding: 6px; border: 4px solid rgba(255,255,255,0.75);" />
-    <h1>📋 New Agent booking REQUEST</h1>
+    <h1>📋 New Agent Booking Request</h1>
     <p style="color: rgba(255,255,255,0.9); margin: 0;">Action Required</p>
   </div>
     <div class="content">
@@ -1063,24 +1116,26 @@ export const sendAdminNotification = async (booking: BookingData, zipPath: strin
         ${booking.dropoffLocation ? `<div class="info-row"><span class="info-label">Drop-off</span><span class="info-value">${booking.dropoffLocation}</span></div>` : ''}
       </div>
 
-      ${booking.estimatedTotal || booking.dailyRate ? `
-      <div class="section">
-        <div class="section-title">💰 Rental Estimate</div>
-        ${booking.periodCategory ? `<div class="info-row"><span class="info-label">Rate Tier</span><span class="info-value">${
-          booking.periodCategory === 'short' ? '1 day' : '2+ days'
-        }</span></div>` : ''}
-        ${booking.rentalDays ? `<div class="info-row"><span class="info-label">Rental Days</span><span class="info-value">${booking.rentalDays} day${booking.rentalDays === 1 ? '' : 's'}</span></div>` : ''}
-        ${booking.dailyRate ? `<div class="info-row"><span class="info-label">Daily Rate</span><span class="info-value">KES ${booking.dailyRate.toLocaleString()}/day</span></div>` : ''}
-        ${booking.estimatedTotal ? `<div class="info-row" style="background:#fff7ed;padding:10px 12px;border-radius:6px;margin-top:8px;"><span class="info-label" style="color:#9f1239;font-weight:700;">Estimated Total</span><span class="info-value" style="color:#e10b0b;font-size:18px;font-weight:800;">KES ${booking.estimatedTotal.toLocaleString()}</span></div>` : ''}
-      </div>
-      ` : ''}
-
       <div class="section">
         <div class="section-title">📎 Documents</div>
         <div class="info-row"><span class="info-label">ID Document</span><span class="info-value">${booking.idDocumentPath ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div class="info-row"><span class="info-label">Driving License</span><span class="info-value">${booking.drivingLicensePath ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div class="info-row"><span class="info-label">Deposit Proof</span><span class="info-value">${booking.depositProofPath ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div class="info-row"><span class="info-label">ZIP Attached</span><span class="info-value">${attachments.length > 0 ? '✅ Yes' : '❌ No'}</span></div>
+      </div>
+
+      <!-- ✅ NEW — Statutory Declaration acceptance proof for admin -->
+      <div class="section">
+        <div class="section-title">✅ Statutory Declaration</div>
+        <div class="declaration-box">
+          <div class="decl-status">
+            ${declarationAccepted ? '✅ Customer accepted the Statutory Declaration' : '❌ Customer did NOT accept the Statutory Declaration'}
+          </div>
+          ${declarationAccepted && booking.statutoryDeclarationAcceptedAt ? `
+          <div style="margin-top: 6px; font-size: 12px; color: #64748b;">
+            Accepted on: ${formatDateTime(booking.statutoryDeclarationAcceptedAt)}
+          </div>` : ''}
+        </div>
       </div>
 
       ${booking.additionalInfo ? `
@@ -1117,7 +1172,7 @@ export const sendAdminNotification = async (booking: BookingData, zipPath: strin
     const mailOptions = {
         from: process.env.EMAIL_FROM || '"Vision One Services" <bookings@visiononecarhire.com>',
         to: process.env.ADMIN_EMAIL || 'visionwanservices@gmail.com',
-        subject: `📋 New Agent booking [${booking.agentReferenceCode}]: ${booking.carType} - ${booking.customerName} (${booking.idNumber})${booking.estimatedTotal ? ` - KES ${booking.estimatedTotal.toLocaleString()}` : ''}`,
+        subject: `📋 New Agent Booking [${booking.agentReferenceCode}]: ${booking.carType} - ${booking.customerName} (${booking.idNumber})${booking.estimatedTotal ? ` - KES ${booking.estimatedTotal.toLocaleString()}` : ''}`,
         html,
         attachments
     };
@@ -1171,7 +1226,6 @@ export const sendCustomerConfirmation = async (booking: BookingData, zipPath: st
     return info;
 };
 
-// Keep existing sendBookingConfirmation function as is
 export const sendBookingConfirmation = async (req: Request, res: Response) => {
     try {
         const { bookingId } = req.body;
@@ -1195,7 +1249,6 @@ export const sendBookingConfirmation = async (req: Request, res: Response) => {
         const zipPath = await createDocumentsZip(booking);
         await sendCustomerConfirmation(booking, zipPath);
 
-        // Clean up
         if (zipPath && fs.existsSync(zipPath)) {
             fs.unlinkSync(zipPath);
         }

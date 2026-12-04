@@ -42,6 +42,7 @@ const router = express.Router();
  *         - idNumber
  *         - idType
  *         - termsAccepted
+ *         - statutoryDeclarationAccepted
  *       properties:
  *         customerName:
  *           type: string
@@ -95,6 +96,10 @@ const router = express.Router();
  *           type: boolean
  *           example: true
  *           description: Must be true to proceed with booking
+ *         statutoryDeclarationAccepted:
+ *           type: boolean
+ *           example: true
+ *           description: Must be true — customer must accept the Statutory Declaration terms before signing
  *     FileUpload:
  *       type: object
  *       properties:
@@ -157,7 +162,8 @@ const validateBooking = (req: Request, res: Response, next: NextFunction) => {
         pickupLocation,
         idNumber,
         idType,
-        termsAccepted
+        termsAccepted,
+        statutoryDeclarationAccepted, // ✅ NEW
     } = req.body;
 
     const errors: { field: string; message: string }[] = [];
@@ -176,6 +182,14 @@ const validateBooking = (req: Request, res: Response, next: NextFunction) => {
     if (!idType || !['id', 'passport'].includes(idType)) errors.push({ field: 'idType', message: 'Valid ID type is required (id or passport)' });
     if (!termsAccepted || termsAccepted === 'false') errors.push({ field: 'termsAccepted', message: 'Terms and conditions must be accepted' });
 
+    // ✅ NEW: Statutory Declaration must be explicitly accepted
+    if (!statutoryDeclarationAccepted || statutoryDeclarationAccepted === 'false') {
+        errors.push({
+            field: 'statutoryDeclarationAccepted',
+            message: 'You must accept the Statutory Declaration terms before signing.',
+        });
+    }
+
     if (pickupDate && returnDate && Date.parse(returnDate) <= Date.parse(pickupDate)) {
         errors.push({ field: 'returnDate', message: 'Return date must be after pickup date' });
     }
@@ -183,7 +197,7 @@ const validateBooking = (req: Request, res: Response, next: NextFunction) => {
         errors.push({ field: 'nationality', message: 'Nationality must be a string' });
     }
 
-    // ✅ NEW: Ensure proof-of-payment file was uploaded
+    // Ensure proof-of-payment file was uploaded
     const files = req.files as any[];
     const depositProofPresent =
         Array.isArray(files) &&
@@ -213,6 +227,11 @@ const validateBooking = (req: Request, res: Response, next: NextFunction) => {
     req.body.idNumber = idNumber.trim();
     req.body.termsAccepted = termsAccepted === 'true' || termsAccepted === true;
     req.body.nationality = req.body.nationality?.trim() || '';
+
+    // ✅ NEW: normalize the Statutory Declaration acceptance
+    req.body.statutoryDeclarationAccepted =
+        statutoryDeclarationAccepted === 'true' ||
+        statutoryDeclarationAccepted === true;
 
     if (req.body.dropoffLocation) {
         req.body.dropoffLocation = req.body.dropoffLocation.trim();
@@ -303,56 +322,12 @@ router.post('/', upload, validateBooking, createBooking);
  *     responses:
  *       200:
  *         description: Confirmation email sent successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: true
- *                 message:
- *                   type: string
- *                   example: "Confirmation email sent successfully"
  *       400:
  *         description: Invalid booking ID
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: false
- *                 message:
- *                   type: string
- *                   example: "Booking ID is required"
  *       404:
  *         description: Booking not found
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: false
- *                 message:
- *                   type: string
- *                   example: "Booking not found"
  *       500:
  *         description: Server error
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: false
- *                 message:
- *                   type: string
- *                   example: "Failed to send confirmation email"
  */
 router.post('/send-confirmation', sendBookingConfirmation);
 
@@ -361,32 +336,13 @@ router.post('/send-confirmation', sendBookingConfirmation);
  * /api/bookings/health:
  *   get:
  *     summary: Check booking API health
- *     description: Returns the health status of the booking API service
  *     tags: [Bookings]
- *     responses:
- *       200:
- *         description: API is healthy
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 status:
- *                   type: string
- *                   example: "healthy"
- *                 service:
- *                   type: string
- *                   example: "Booking API"
- *                 timestamp:
- *                   type: string
- *                   format: date-time
- *                   example: "2026-09-09T10:30:00.000Z"
  */
 router.get('/health', (req: Request, res: Response) => {
-    res.json({ 
-        status: 'healthy', 
-        service: 'Booking API', 
-        timestamp: new Date().toISOString() 
+    res.json({
+        status: 'healthy',
+        service: 'Booking API',
+        timestamp: new Date().toISOString()
     });
 });
 
@@ -395,48 +351,12 @@ router.get('/health', (req: Request, res: Response) => {
  * /api/bookings:
  *   get:
  *     summary: Get booking API information
- *     description: Returns information about the booking API including available endpoints
  *     tags: [Bookings]
- *     responses:
- *       200:
- *         description: API information retrieved successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 message:
- *                   type: string
- *                   example: "Vision Wan Car Hire Booking API"
- *                 version:
- *                   type: string
- *                   example: "1.0.0"
- *                 endpoints:
- *                   type: array
- *                   items:
- *                     type: object
- *                     properties:
- *                       method:
- *                         type: string
- *                         example: "POST"
- *                       path:
- *                         type: string
- *                         example: "/api/bookings"
- *                       description:
- *                         type: string
- *                         example: "Submit new booking with documents"
- *                 status:
- *                   type: string
- *                   example: "operational"
- *                 timestamp:
- *                   type: string
- *                   format: date-time
- *                   example: "2026-09-09T10:30:00.000Z"
  */
 router.get('/', (req: Request, res: Response) => {
     res.json({
         message: 'Vision Wan Car Hire Booking API',
-        version: '1.1.0',
+        version: '1.2.0',
         endpoints: [
             { method: 'POST', path: '/api/bookings',                   description: 'Submit new booking with documents' },
             { method: 'POST', path: '/api/bookings/lookup',            description: 'Look up a booking by ID or email' },
@@ -488,7 +408,6 @@ router.post('/lookup', async (req: Request, res: Response) => {
                 .json({ success: false, error: 'Booking not found' });
         }
 
-        // ✅ Normalize to the exact shape the frontend expects
         const raw: any = result.data || {};
         const booking = {
             id: raw.id ?? raw.bookingId ?? raw.booking_id ?? '',
@@ -508,6 +427,16 @@ router.post('/lookup', async (req: Request, res: Response) => {
             dailyRate: raw.dailyRate ?? raw.daily_rate ?? undefined,
             estimatedTotal: raw.estimatedTotal ?? raw.estimated_total ?? undefined,
             rentalDays: raw.rentalDays ?? raw.rental_days ?? undefined,
+
+            // ✅ NEW — expose acceptance status in lookup
+            statutoryDeclarationAccepted:
+                raw.statutoryDeclarationAccepted ??
+                raw.statutory_declaration_accepted ??
+                false,
+            statutoryDeclarationAcceptedAt:
+                raw.statutoryDeclarationAcceptedAt ??
+                raw.statutory_declaration_accepted_at ??
+                '',
         };
 
         res.json({ success: true, booking });
@@ -579,6 +508,17 @@ router.post('/amend', upload, validateBooking, async (req: Request, res: Respons
             idType: newData.idType,
             termsAccepted:
                 newData.termsAccepted === 'true' || newData.termsAccepted === true,
+
+            // ✅ NEW — Statutory Declaration acceptance + audit timestamp
+            statutoryDeclarationAccepted:
+                newData.statutoryDeclarationAccepted === 'true' ||
+                newData.statutoryDeclarationAccepted === true,
+            statutoryDeclarationAcceptedAt:
+                newData.statutoryDeclarationAccepted === 'true' ||
+                newData.statutoryDeclarationAccepted === true
+                    ? new Date().toISOString()
+                    : undefined,
+
             periodCategory: newData.periodCategory,
             dailyRate: newData.dailyRate ? Number(newData.dailyRate) : undefined,
             estimatedTotal: newData.estimatedTotal
@@ -601,7 +541,6 @@ router.post('/amend', upload, validateBooking, async (req: Request, res: Respons
         const zipPath = await createDocumentsZip(bookingWithId);
         await sendCustomerConfirmation(bookingWithId, zipPath);
 
-        // ✅ Also notify admin (recommended)
         try {
             await sendAdminNotification(bookingWithId, zipPath);
         } catch (adminErr) {

@@ -18,6 +18,10 @@ export interface BookingData {
     idType: 'id' | 'passport';
     termsAccepted: boolean;
 
+    // ✅ NEW — explicit Statutory Declaration acceptance
+    statutoryDeclarationAccepted: boolean;
+    statutoryDeclarationAcceptedAt?: string; // ISO timestamp for audit trail
+
     // ✅ NEW: Rental estimate fields
     periodCategory?: 'short' | 'medium' | 'long';
     dailyRate?: number;

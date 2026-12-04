@@ -27,17 +27,15 @@ const bookings: BookingData[] = [];
 
 /* =============================================================
    🎄 FESTIVE DECEMBER GUARD
-   Server-side source of truth for the festive window and rates.
-   This mirrors src/config/festiveRates.ts on the frontend.
    ============================================================= */
 
 const FESTIVE_MONTH = 11; // December (0-indexed)
 const FESTIVE_SEASON_TAG = 'festive-december';
 
 interface FestiveRate {
-    short: number;   // 1–7 days
-    medium: number;  // 7–20 days
-    long: number;    // 20+ days
+    short: number;
+    medium: number;
+    long: number;
 }
 
 const FESTIVE_RATES: Record<string, FestiveRate> = {
@@ -52,7 +50,6 @@ const getFestiveYear = (): number => new Date().getFullYear();
 
 const parseDate = (dateStr?: string): Date | null => {
     if (!dateStr) return null;
-    // Accept YYYY-MM-DD (from <input type="date">) and full ISO strings
     const d = new Date(
         /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
     );
@@ -71,10 +68,6 @@ const getPeriodFromDays = (days: number): 'short' | 'medium' | 'long' => {
     return 'long';
 };
 
-/**
- * Compute the rental duration in whole days between two dates.
- * Returns null when either date is invalid or the range is non-positive.
- */
 const computeRentalDays = (pickupDate?: string, returnDate?: string): number | null => {
     const p = parseDate(pickupDate);
     const r = parseDate(returnDate);
@@ -83,16 +76,12 @@ const computeRentalDays = (pickupDate?: string, returnDate?: string): number | n
     return days > 0 ? days : null;
 };
 
-/**
- * Verify that a festive booking falls entirely within December of the
- * current festive year. Returns an error message when invalid, else null.
- */
 const assertFestiveWindow = (input: {
     bookingSeason?: string;
     pickupDate?: string;
     returnDate?: string;
 }): string | null => {
-    if (input.bookingSeason !== FESTIVE_SEASON_TAG) return null; // not a festive booking
+    if (input.bookingSeason !== FESTIVE_SEASON_TAG) return null;
 
     const year = getFestiveYear();
     if (!isFestiveDate(input.pickupDate)) {
@@ -104,11 +93,6 @@ const assertFestiveWindow = (input: {
     return null;
 };
 
-/**
- * Recompute festive pricing server-side. This prevents a tampered client
- * from submitting arbitrary rates. Returns the corrected values or null
- * when the vehicle is unknown.
- */
 const computeFestivePricing = (
     carType: string,
     pickupDate: string,
@@ -247,9 +231,6 @@ export const createBooking = async (req: Request, res: Response) => {
             return undefined;
         };
 
-        /* =========================================================
-           🎄 FESTIVE WINDOW ENFORCEMENT
-           ========================================================= */
         const festiveError = assertFestiveWindow({
             bookingSeason: req.body.bookingSeason,
             pickupDate: req.body.pickupDate,
@@ -259,7 +240,19 @@ export const createBooking = async (req: Request, res: Response) => {
             return res.status(400).json({ success: false, error: festiveError });
         }
 
-        // Base booking data
+        const statutoryAccepted =
+            req.body.statutoryDeclarationAccepted === 'true' ||
+            req.body.statutoryDeclarationAccepted === true;
+
+        // ✅ NEW — hard guard before creating the booking
+        if (!statutoryAccepted) {
+            return res.status(400).json({
+                success: false,
+                error:
+                    'You must accept the Statutory Declaration terms before signing.',
+            });
+        }
+
         const bookingData: BookingData = {
             customerName: req.body.customerName,
             email: req.body.email,
@@ -276,7 +269,12 @@ export const createBooking = async (req: Request, res: Response) => {
             termsAccepted:
                 req.body.termsAccepted === 'true' || req.body.termsAccepted === true,
 
-            // Estimate fields (may be recomputed below for festive bookings)
+            // ✅ NEW — Statutory Declaration acceptance + audit timestamp
+            statutoryDeclarationAccepted: statutoryAccepted,
+            statutoryDeclarationAcceptedAt: statutoryAccepted
+                ? new Date().toISOString()
+                : undefined,
+
             periodCategory: req.body.periodCategory || undefined,
             dailyRate: req.body.dailyRate ? Number(req.body.dailyRate) : undefined,
             estimatedTotal: req.body.estimatedTotal
@@ -285,7 +283,6 @@ export const createBooking = async (req: Request, res: Response) => {
             rentalDays: req.body.rentalDays ? Number(req.body.rentalDays) : undefined,
         };
 
-        // Validate essential fields
         const requiredFields = [
             'customerName',
             'email',
@@ -315,11 +312,6 @@ export const createBooking = async (req: Request, res: Response) => {
             });
         }
 
-        /* =========================================================
-           🎄 SERVER-SIDE FESTIVE PRICING RECALCULATION
-           Ignore client-supplied estimates for festive bookings and
-           recompute from the authoritative rate table.
-           ========================================================= */
         if (isFestive) {
             const festivePricing = computeFestivePricing(
                 bookingData.carType,
@@ -341,7 +333,6 @@ export const createBooking = async (req: Request, res: Response) => {
             bookingData.rentalDays = festivePricing.rentalDays;
         }
 
-        // Generate booking ID
         const bookingId = `V1-${Date.now().toString().slice(-8)}`;
         const status = 'confirmed';
 
@@ -358,7 +349,6 @@ export const createBooking = async (req: Request, res: Response) => {
             drivingLicensePath: drivingLicenseFile?.path,
             depositProofPath: depositProofFile?.path,
 
-            // 🎄 Festive metadata (persisted to Excel + emails)
             bookingSeason: isFestive ? FESTIVE_SEASON_TAG : undefined,
             festiveYear: isFestive ? getFestiveYear() : undefined,
         };
@@ -381,7 +371,6 @@ export const createBooking = async (req: Request, res: Response) => {
             depositProof: !!depositProofFile,
         });
 
-        // Respond immediately
         res.status(201).json({
             success: true,
             message: isFestive
@@ -407,6 +396,13 @@ export const createBooking = async (req: Request, res: Response) => {
                 bookingDate: formatDateTime(bookingWithId.bookingDate),
                 bookingSeason: bookingWithId.bookingSeason,
                 festiveYear: bookingWithId.festiveYear,
+
+                // ✅ NEW
+                statutoryDeclarationAccepted:
+                    bookingData.statutoryDeclarationAccepted,
+                statutoryDeclarationAcceptedAt:
+                    bookingData.statutoryDeclarationAcceptedAt,
+
                 hasDocuments: {
                     idDocument: !!idDocFile,
                     drivingLicense: !!drivingLicenseFile,
@@ -415,7 +411,6 @@ export const createBooking = async (req: Request, res: Response) => {
             },
         });
 
-        // Send emails in background
         setTimeout(async () => {
             try {
                 const zipPath = await createDocumentsZip(bookingWithId);
@@ -452,7 +447,6 @@ export const createBooking = async (req: Request, res: Response) => {
 
 /* -----------------------------
    Enhanced PDF Generation — Corporate Grade (2-page max)
-   Now includes a festive December banner when applicable.
 --------------------------------*/
 const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
     return new Promise((resolve, reject) => {
@@ -478,9 +472,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         doc.on('error', reject);
         doc.on('end', () => resolve(Buffer.concat(buffers)));
 
-        /* ============================================================
-           COLOR PALETTE
-           ============================================================ */
         const PRIMARY = isFestive ? '#C8102E' : '#FF6B35';
         const SECONDARY = isFestive ? '#0B6E4F' : '#FF8B35';
         const GOLD = '#D4AF37';
@@ -496,9 +487,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         const margin = 50;
         const contentWidth = pageWidth - margin * 2;
 
-        /* ============================================================
-           HEADER BAND
-           ============================================================ */
         const headerHeight = 130;
         doc.rect(0, 0, pageWidth, headerHeight).fill(PRIMARY);
         doc.rect(pageWidth * 0.5, 0, pageWidth * 0.5, headerHeight).fill(SECONDARY);
@@ -510,7 +498,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             .strokeColor('rgba(255,255,255,0.35)')
             .stroke();
 
-        // Logo
         const logoSize = 60;
         const logoX = margin;
         const logoY = (headerHeight - logoSize) / 2 + 2;
@@ -533,7 +520,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             }
         }
 
-        // LEFT SIDE: Company info
         const leftBlockX = logoX + logoSize + 12;
         const leftBlockWidth = dividerX - leftBlockX - 10;
 
@@ -567,7 +553,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
                 lineBreak: false,
             });
 
-        // RIGHT SIDE: Document title
         const rightBlockX = dividerX + 12;
         const rightBlockWidth = pageWidth - rightBlockX - margin;
 
@@ -607,9 +592,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         let y = headerHeight + 22;
 
-        /* ============================================================
-           HELPERS
-           ============================================================ */
         const checkPageBreak = (needed: number) => {
             if (y + needed > pageHeight - 55) {
                 if (doc.bufferedPageRange().count < 2) {
@@ -663,9 +645,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             y += 16;
         };
 
-        /* ============================================================
-           🎄 FESTIVE BANNER (only for festive bookings)
-           ============================================================ */
         if (isFestive) {
             const bannerH = 44;
             doc.roundedRect(margin, y, contentWidth, bannerH, 6)
@@ -693,9 +672,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             y += bannerH + 14;
         }
 
-        /* ============================================================
-           BOOKING SUMMARY BOX
-           ============================================================ */
         const summaryBoxHeight = 78;
         doc.roundedRect(margin, y, contentWidth, summaryBoxHeight, 6)
             .fillAndStroke(LIGHT_BG, BORDER);
@@ -751,9 +727,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         y += summaryBoxHeight + 20;
 
-        /* ============================================================
-           CUSTOMER INFORMATION
-           ============================================================ */
         sectionHeader('Customer Information');
         infoRow('Full Name', booking.customerName);
         infoRow('Email Address', booking.email);
@@ -765,9 +738,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         );
         y += 6;
 
-        /* ============================================================
-           RENTAL DETAILS
-           ============================================================ */
         sectionHeader('Rental Details');
         infoRow('Vehicle Type', booking.carType);
         infoRow('Pickup Location', booking.pickupLocation || 'Main Office');
@@ -777,9 +747,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         infoRow('Return Date', formatDate(booking.returnDate));
         y += 6;
 
-        /* ============================================================
-           RENTAL ESTIMATE
-           ============================================================ */
         if (booking.estimatedTotal || booking.dailyRate) {
             sectionHeader('Rental Estimate');
 
@@ -830,20 +797,15 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
                 doc.fillColor(MUTED)
                     .fontSize(7)
                     .font('Helvetica')
-                    .text(
-                        'Payable on vehicle pickup — subject to final inspection',
-                        0,
-                        y + 24,
-                        { align: 'right', width: pageWidth - margin }
-                    );
+                    .text('Payable on vehicle pickup — subject to final inspection', 0, y + 24, {
+                        align: 'right',
+                        width: pageWidth - margin,
+                    });
 
                 y += totalBoxHeight + 16;
             }
         }
 
-        /* ============================================================
-           DOCUMENT CHECKLIST
-           ============================================================ */
         sectionHeader('Document Checklist');
 
         const documents = [
@@ -854,6 +816,7 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         documents.forEach((docItem) => {
             checkPageBreak(22);
+
             const indicatorX = margin + 5;
             const indicatorY = y + 4;
 
@@ -874,25 +837,23 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
             doc.fillColor(docItem.uploaded ? SUCCESS : DANGER)
                 .fontSize(8)
                 .font('Helvetica-Bold')
-                .text(docItem.uploaded ? '✓ Received' : '✗ Pending', 0, y + 1, {
-                    align: 'right',
-                    width: pageWidth - margin,
-                });
+                .text(
+                    docItem.uploaded ? '✓ Received' : '✗ Pending',
+                    0,
+                    y + 1,
+                    { align: 'right', width: pageWidth - margin }
+                );
 
             y += 18;
         });
 
         y += 6;
 
-        /* ============================================================
-           ADDITIONAL NOTES
-           ============================================================ */
         if (booking.additionalInfo) {
             sectionHeader('Additional Notes');
+
             const notesText = booking.additionalInfo;
-            const notesHeight = doc.heightOfString(notesText, {
-                width: contentWidth - 24,
-            });
+            const notesHeight = doc.heightOfString(notesText, { width: contentWidth - 24 });
 
             checkPageBreak(notesHeight + 24);
 
@@ -908,30 +869,109 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
         }
 
         /* ============================================================
+           ✅ NEW — STATUTORY DECLARATION & ACCEPTANCE
+           ============================================================ */
+        sectionHeader('Statutory Declaration');
+
+        const declarationText =
+            'I declare that: The motor vehicle will be used only for the purpose declared. ' +
+            'The said motor vehicle is in sound and safe condition and is expected to be returned with the same condition. ' +
+            'The rented vehicle shall not be used to push, propel or towing without the written permission from the company. ' +
+            'The renter shall not operate the vehicle in a negligent manner. ' +
+            'The renter shall not operate the vehicle under the influence of alcohol or drugs and will be fully responsible for all expenses relating to the rental car and any other vehicle involved in any type of accident. ' +
+            'In case of minor accidents, the company has to be informed, and because they are not covered by the insurance, the hirer is liable and should pay the repair cost in full. ' +
+            'The motor vehicle will not be used to carriage of passengers for hire or reward. ' +
+            'The motor vehicle will not be used to carry more than the number of passengers declared. ' +
+            'My driving licence has been examined by the car operator. ' +
+            'The hirer is to be liable for any damages incurred during rental period. ' +
+            'The vehicle should not be used to do any illegal activities. ' +
+            'The motor vehicle will only be driven by the persons who have completed the declaration form. ' +
+            'NOTE: ANY EXTENSION BEYOND TWO HOURS WILL BE CHARGED FULL DAY. ' +
+            'In case of an accident, I the hirer commit myself to pay the insurance excess as follows: ' +
+            'KSH 100,000 for other vehicles; KSH 250,000 for Toyota Prado.';
+
+        const declHeight = doc.heightOfString(declarationText, {
+            width: contentWidth - 24,
+        });
+
+        checkPageBreak(declHeight + 80);
+
+        doc.roundedRect(margin, y, contentWidth, declHeight + 14, 5)
+            .fillAndStroke(LIGHT_BG, BORDER);
+
+        doc.fillColor(DARK)
+            .fontSize(7.5)
+            .font('Helvetica')
+            .text(declarationText, margin + 12, y + 7, {
+                width: contentWidth - 24,
+                align: 'justify',
+            });
+
+        y += declHeight + 22;
+
+        const accepted = !!booking.statutoryDeclarationAccepted;
+
+        // Checkbox proof
+        doc.circle(margin + 5, y + 4, 5)
+            .lineWidth(1.5)
+            .strokeColor(accepted ? SUCCESS : DANGER)
+            .stroke();
+        if (accepted) {
+            doc.fillColor(SUCCESS).circle(margin + 5, y + 4, 5).fill();
+            // Draw a check mark
+            doc.save();
+            doc.lineWidth(1.4).strokeColor('#ffffff');
+            doc.moveTo(margin + 2.5, y + 4)
+                .lineTo(margin + 4.5, y + 6)
+                .lineTo(margin + 8, y + 1.5)
+                .stroke();
+            doc.restore();
+        }
+
+        doc.fillColor(accepted ? SUCCESS : DANGER)
+            .fontSize(9)
+            .font('Helvetica-Bold')
+            .text(
+                accepted
+                    ? 'I have read, understood, and accepted the Statutory Declaration above.'
+                    : 'Statutory Declaration NOT accepted — booking must not proceed.',
+                margin + 16,
+                y
+            );
+
+        y += 14;
+
+        if (accepted && booking.statutoryDeclarationAcceptedAt) {
+            doc.fillColor(MUTED)
+                .fontSize(7.5)
+                .font('Helvetica')
+                .text(
+                    `Accepted on: ${formatDateTime(booking.statutoryDeclarationAcceptedAt)}`,
+                    margin + 16,
+                    y
+                );
+            y += 12;
+        }
+
+        y += 10;
+
+        /* ============================================================
            TERMS & CONDITIONS
            ============================================================ */
-        sectionHeader('Terms & Conditions');
+        sectionHeader('Additional Terms & Conditions');
 
-        const terms = isFestive
-            ? [
-                  'This booking is valid for December travel only and is subject to availability.',
-                  'Customer must present a valid driver\'s licence and ID/passport at pickup.',
-                  'Security deposit is required and will be refunded upon vehicle return.',
-                  'Minimum rental age is 25 years with at least 3 years driving experience.',
-                  'Fuel policy: Return with the same fuel level as at pickup.',
-                  'Festive rates are locked in at the time of booking and cannot be combined with other offers.',
-              ]
-            : [
-                  'Customer must present a valid driver\'s licence and ID/passport at pickup.',
-                  'Security deposit is required and will be refunded upon vehicle return.',
-                  'Minimum rental age is 25 years with at least 3 years driving experience.',
-                  'Fuel policy: Return with the same fuel level as at pickup.',
-                  'Insurance is included as per the rental agreement.',
-                  'All uploaded documents will be kept strictly confidential.',
-              ];
+        const terms = [
+            'Customer must present a valid driver\'s licence and ID/passport at pickup.',
+            'Security deposit is required and will be refunded upon vehicle return.',
+            'Minimum rental age is 25 years with at least 3 years driving experience.',
+            'Fuel policy: Return with the same fuel level as at pickup.',
+            'Insurance is included as per the rental agreement.',
+            'All uploaded documents will be kept strictly confidential.',
+        ];
 
         terms.forEach((term, idx) => {
             checkPageBreak(16);
+
             doc.fillColor(PRIMARY)
                 .fontSize(8)
                 .font('Helvetica-Bold')
@@ -947,20 +987,11 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         y += 10;
 
-        /* ============================================================
-           IMPORTANT NOTES BOX
-           ============================================================ */
-        const importantNotes = isFestive
-            ? [
-                  'Bring your original ID/passport and driving licence for verification.',
-                  'Your festive booking is valid for December only — changes must be requested in advance.',
-                  'Keep this document and the attached PDF for your records.',
-              ]
-            : [
-                  'Bring your original ID/passport and driving licence for verification.',
-                  'Your security deposit receipt must be presented at vehicle pickup.',
-                  'Keep this document and the attached PDF for your records.',
-              ];
+        const importantNotes = [
+            'Bring your original ID/passport and driving licence for verification.',
+            'Your security deposit receipt must be presented at vehicle pickup.',
+            'Keep this document and the attached PDF for your records.',
+        ];
 
         const notesBoxHeight = 24 + importantNotes.length * 13;
 
@@ -968,6 +999,7 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         doc.roundedRect(margin, y, contentWidth, notesBoxHeight, 6)
             .fillAndStroke('#fff7ed', '#fed7aa');
+
         doc.rect(margin, y, 3, notesBoxHeight).fill(PRIMARY);
 
         doc.fillColor('#9f1239')
@@ -986,22 +1018,15 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
 
         y += notesBoxHeight + 20;
 
-        /* ============================================================
-           CLOSING MESSAGE
-           ============================================================ */
         checkPageBreak(50);
 
         doc.fillColor(PRIMARY)
             .fontSize(11)
             .font('Helvetica-Bold')
-            .text(
-                isFestive
-                    ? `🎄 Thank You for Choosing Our Festive ${booking.festiveYear ?? getFestiveYear()} Offer`
-                    : 'Thank You for Choosing Vision One Services',
-                0,
-                y,
-                { align: 'center', width: pageWidth }
-            );
+            .text('Thank You for Choosing Vision One Services', 0, y, {
+                align: 'center',
+                width: pageWidth,
+            });
 
         doc.fillColor(MUTED)
             .fontSize(8)
@@ -1013,9 +1038,6 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
                 { align: 'center', width: pageWidth }
             );
 
-        /* ============================================================
-           FOOTER on every page
-           ============================================================ */
         const range = doc.bufferedPageRange();
         const totalPages = range.count;
 
@@ -1065,24 +1087,12 @@ const generateBookingPDF = (booking: BookingData): Promise<Buffer> => {
    Enhanced Email Template (Customer)
 --------------------------------*/
 const generateEmailTemplate = (booking: BookingData): string => {
-    const isFestive = booking.bookingSeason === FESTIVE_SEASON_TAG;
-    const primary = isFestive ? '#C8102E' : '#FF6B35';
-    const secondary = isFestive ? '#0B6E4F' : '#FF8B35';
+    const primary = '#FF6B35';
+    const secondary = '#FF8B35';
     const dark = '#1a1a2e';
-    const lightBg = isFestive ? '#FFF8E7' : '#f8f9fa';
-    const gold = '#D4AF37';
+    const lightBg = '#f8f9fa';
 
-    const festiveBanner = isFestive
-        ? `
-      <div style="background: linear-gradient(135deg, ${primary}, ${secondary}); padding: 14px 18px; border-radius: 10px; margin-bottom: 20px; border: 2px solid ${gold}; text-align: center;">
-        <p style="margin: 0; color: #fff; font-weight: 800; letter-spacing: 1.5px; font-size: 13px; text-transform: uppercase;">
-          🎄 Festive December ${booking.festiveYear ?? getFestiveYear()} Offer
-        </p>
-        <p style="margin: 6px 0 0; color: rgba(255,255,255,0.9); font-size: 12px;">
-          Your exclusive seasonal rate has been locked in.
-        </p>
-      </div>`
-        : '';
+    const declarationAccepted = !!booking.statutoryDeclarationAccepted;
 
     return `
 <!DOCTYPE html>
@@ -1090,7 +1100,7 @@ const generateEmailTemplate = (booking: BookingData): string => {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${isFestive ? `Festive Booking Confirmation` : 'Booking Confirmation'}</title>
+  <title>Booking Confirmation</title>
   <style>
     body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 0; background-color: ${lightBg}; }
     .container { max-width: 600px; margin: 20px auto; background: #ffffff; border-radius: 16px; box-shadow: 0 10px 40px rgba(0,0,0,0.08); overflow: hidden; }
@@ -1111,6 +1121,9 @@ const generateEmailTemplate = (booking: BookingData): string => {
     .btn { display: inline-block; background: linear-gradient(135deg, ${primary}, ${secondary}); color: #fff; padding: 12px 30px; border-radius: 8px; text-decoration: none; font-weight: 600; margin-top: 10px; }
     .footer { text-align: center; padding: 20px; background: ${lightBg}; color: #888; font-size: 13px; border-top: 1px solid #eee; }
     .footer a { color: ${primary}; text-decoration: none; }
+    .declaration-box { background: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 8px; padding: 14px 16px; margin: 16px 0; }
+    .declaration-box .decl-text { font-size: 12px; color: #166534; line-height: 1.5; }
+    .declaration-box .decl-status { margin-top: 10px; font-weight: 700; font-size: 13px; }
     @media (max-width: 480px) {
       .info-row { flex-direction: column; align-items: flex-start; gap: 4px; }
       .info-value { text-align: left; }
@@ -1124,11 +1137,10 @@ const generateEmailTemplate = (booking: BookingData): string => {
          alt="Vision One Services Logo"
          width="120" height="120"
          style="display: block; margin: 0 auto 12px; width: 100px; height: 100px; object-fit: contain; background: #fff; border-radius: 50%; padding: 6px; border: 4px solid rgba(255,255,255,0.75);" />
-    <h1>${isFestive ? '🎄 Festive Booking Confirmed' : '🚗 Booking Confirmed'}</h1>
+    <h1>🚗 Booking Confirmed</h1>
     <p>Thank you for choosing Vision One Services</p>
   </div>
     <div class="content">
-      ${festiveBanner}
       <div style="text-align: center; margin-bottom: 20px;">
         <span class="badge">Booking #${booking.id}</span>
       </div>
@@ -1141,19 +1153,6 @@ const generateEmailTemplate = (booking: BookingData): string => {
         <div class="info-row"><span class="info-label">Pickup Date</span><span class="info-value">${formatDate(booking.pickupDate)}</span></div>
         <div class="info-row"><span class="info-label">Return Date</span><span class="info-value">${formatDate(booking.returnDate)}</span></div>
       </div>
-
-      ${booking.estimatedTotal || booking.dailyRate ? `
-      <div class="section">
-        <div class="section-title">💰 Rental Estimate</div>
-        ${booking.periodCategory ? `<div class="info-row"><span class="info-label">Rate Tier</span><span class="info-value">${
-          booking.periodCategory === 'short' ? '1–7 days' :
-          booking.periodCategory === 'medium' ? '7–20 days' : '20+ days'
-        }</span></div>` : ''}
-        ${booking.rentalDays ? `<div class="info-row"><span class="info-label">Rental Days</span><span class="info-value">${booking.rentalDays} day${booking.rentalDays === 1 ? '' : 's'}</span></div>` : ''}
-        ${booking.dailyRate ? `<div class="info-row"><span class="info-label">Daily Rate</span><span class="info-value">KES ${booking.dailyRate.toLocaleString()}/day</span></div>` : ''}
-        ${booking.estimatedTotal ? `<div class="info-row" style="background:#fff7ed;padding:10px 12px;border-radius:6px;margin-top:8px;"><span class="info-label" style="color:#9f1239;font-weight:700;">Estimated Total</span><span class="info-value" style="color:#e10b0b;font-size:18px;font-weight:800;">KES ${booking.estimatedTotal.toLocaleString()}</span></div>` : ''}
-      </div>
-      ` : ''}
 
       <div class="section">
         <div class="section-title">👤 Client Information</div>
@@ -1170,6 +1169,25 @@ const generateEmailTemplate = (booking: BookingData): string => {
         <div class="info-row"><span class="info-label">Deposit Proof</span><span class="info-value ${booking.depositProofPath ? 'status-ok' : 'status-pending'}">${booking.depositProofPath ? '✅ Uploaded' : '⏳ Pending'}</span></div>
       </div>
 
+      <!-- ✅ NEW — Statutory Declaration acceptance proof -->
+      <div class="section">
+        <div class="section-title">✅ Statutory Declaration</div>
+        <div class="declaration-box">
+          <div class="decl-text">
+            The renter is liable for any damages incurred during the rental period,
+            including insurance excess: KSH 100,000 for other vehicles; KSH 250,000 for Toyota Prado.
+            The vehicle must only be driven by persons who have completed the declaration form.
+          </div>
+          <div class="decl-status ${declarationAccepted ? 'status-ok' : 'status-pending'}">
+            ${declarationAccepted ? '✅ Declaration Accepted' : '❌ Declaration Not Accepted'}
+          </div>
+          ${declarationAccepted && booking.statutoryDeclarationAcceptedAt ? `
+          <div style="margin-top: 6px; font-size: 12px; color: #64748b;">
+            Accepted on: ${formatDateTime(booking.statutoryDeclarationAcceptedAt)}
+          </div>` : ''}
+        </div>
+      </div>
+
       ${booking.additionalInfo ? `
       <div class="section">
         <div class="section-title">📝 Additional Notes</div>
@@ -1182,22 +1200,7 @@ const generateEmailTemplate = (booking: BookingData): string => {
           <li>You'll receive a confirmation call within 24 hours.</li>
           <li>Bring your original ID and driving license for verification.</li>
           <li>Keep this email and the attached PDF for your records.</li>
-          ${isFestive ? '<li>Your festive booking is valid for December only — changes must be requested in advance.</li>' : ''}
         </ul>
-      </div>
-
-      <div class="highlight-box" style="margin-top: 16px; background: #ecfdf5; border-left-color: #10b981;">
-        <p><strong>🔄 Need to Amend Your Booking?</strong></p>
-        <p style="margin-top: 6px;">
-          You can update your booking details (dates, vehicle, contact info) anytime
-          by visiting your booking page and clicking "Amend Booking".
-        </p>
-        <div style="text-align: center; margin-top: 12px;">
-          <a href="${process.env.FRONTEND_URL || 'https://visionwanservices.com'}/booking?amend=${booking.id}&email=${encodeURIComponent(booking.email)}"
-             style="display: inline-block; background: #10b981; color: #fff; padding: 10px 25px; border-radius: 8px; text-decoration: none; font-weight: 600;">
-            Amend My Booking
-          </a>
-        </div>
       </div>
 
       <div style="text-align: center; margin: 30px 0 10px;">
@@ -1219,26 +1222,24 @@ const generateEmailTemplate = (booking: BookingData): string => {
 /* -----------------------------
    Enhanced Admin Notification
 --------------------------------*/
-export const sendAdminNotification = async (
-    booking: BookingData,
-    zipPath: string | null
-) => {
+export const sendAdminNotification = async (booking: BookingData, zipPath: string | null) => {
     const transporter = createTransporter();
-    const isFestive = booking.bookingSeason === FESTIVE_SEASON_TAG;
 
     const attachments = [];
     if (zipPath && fs.existsSync(zipPath)) {
         attachments.push({
             filename: `${booking.idNumber}_documents.zip`,
             path: zipPath,
-            contentType: 'application/zip',
+            contentType: 'application/zip'
         });
     }
 
-    const primary = isFestive ? '#C8102E' : '#FF6B35';
-    const secondary = isFestive ? '#0B6E4F' : '#FF8B35';
+    const primary = '#FF6B35';
+    const secondary = '#FF8B35';
     const dark = '#1a1a2e';
     const lightBg = '#f8f9fa';
+
+    const declarationAccepted = !!booking.statutoryDeclarationAccepted;
 
     const html = `
 <!DOCTYPE html>
@@ -1246,22 +1247,23 @@ export const sendAdminNotification = async (
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>New Booking</title>
+  <title>New booking</title>
   <style>
     body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 0; background: ${lightBg}; }
     .container { max-width: 600px; margin: 20px auto; background: #fff; border-radius: 16px; box-shadow: 0 10px 40px rgba(0,0,0,0.08); overflow: hidden; }
     .header { background: linear-gradient(135deg, ${primary}, ${secondary}); padding: 25px; text-align: center; }
     .header h1 { color: #fff; margin: 0; font-size: 26px; }
     .content { padding: 25px; }
-    .badge { display: inline-block; background: ${isFestive ? '#D4AF37' : '#dc2626'}; color: ${isFestive ? '#3a2b00' : '#fff'}; padding: 4px 14px; border-radius: 20px; font-size: 13px; font-weight: 700; }
+    .badge { display: inline-block; background: #dc2626; color: #fff; padding: 4px 14px; border-radius: 20px; font-size: 13px; font-weight: 600; }
     .section { margin-bottom: 20px; }
     .section-title { color: ${dark}; font-size: 18px; font-weight: 700; border-bottom: 2px solid ${primary}; padding-bottom: 6px; margin-bottom: 12px; }
     .info-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #eee; }
     .info-label { color: #666; font-weight: 600; font-size: 14px; }
     .info-value { color: ${dark}; font-weight: 500; font-size: 14px; text-align: right; }
     .alert-box { background: #fee2e2; border-left: 4px solid #dc2626; padding: 15px; border-radius: 4px; margin: 20px 0; }
-    .festive-box { background: #FFF8E7; border-left: 4px solid ${isFestive ? '#D4AF37' : primary}; padding: 14px 18px; border-radius: 4px; margin: 0 0 20px; }
     .footer { background: ${lightBg}; padding: 15px; text-align: center; font-size: 12px; color: #6b7280; border-top: 1px solid #eee; }
+    .declaration-box { background: ${declarationAccepted ? '#f0fdf4' : '#fef2f2'}; border: 1.5px solid ${declarationAccepted ? '#bbf7d0' : '#fecaca'}; border-radius: 8px; padding: 14px 16px; margin: 16px 0; }
+    .declaration-box .decl-status { font-weight: 700; font-size: 13px; color: ${declarationAccepted ? '#166534' : '#991b1b'}; }
     @media (max-width: 480px) {
       .info-row { flex-direction: column; align-items: flex-start; gap: 4px; }
       .info-value { text-align: left; }
@@ -1275,19 +1277,10 @@ export const sendAdminNotification = async (
          alt="Vision One Services Logo"
          width="100" height="100"
          style="display: block; margin: 0 auto 12px; width: 90px; height: 90px; object-fit: contain; background: #fff; border-radius: 50%; padding: 6px; border: 4px solid rgba(255,255,255,0.75);" />
-    <h1>${isFestive ? '🎄 NEW FESTIVE BOOKING' : '📋 NEW BOOKING REQUEST'}</h1>
+    <h1>📋 New Booking Request</h1>
     <p style="color: rgba(255,255,255,0.9); margin: 0;">Action Required</p>
   </div>
     <div class="content">
-      ${isFestive ? `
-        <div class="festive-box">
-          <p style="margin: 0; color: #7c2d12; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; font-size: 12px;">
-            🎄 December ${booking.festiveYear ?? getFestiveYear()} Festive Offer
-          </p>
-          <p style="margin: 6px 0 0; color: #7c2d12; font-size: 13px;">
-            Festive rates applied and validated server-side.
-          </p>
-        </div>` : ''}
       <div style="text-align: center; margin-bottom: 15px;">
         <span class="badge">${booking.id}</span>
       </div>
@@ -1308,25 +1301,26 @@ export const sendAdminNotification = async (
         ${booking.dropoffLocation ? `<div class="info-row"><span class="info-label">Drop-off</span><span class="info-value">${booking.dropoffLocation}</span></div>` : ''}
       </div>
 
-      ${booking.estimatedTotal || booking.dailyRate ? `
-      <div class="section">
-        <div class="section-title">💰 Rental Estimate</div>
-        ${booking.periodCategory ? `<div class="info-row"><span class="info-label">Rate Tier</span><span class="info-value">${
-          booking.periodCategory === 'short' ? '1–7 days' :
-          booking.periodCategory === 'medium' ? '7–20 days' : '20+ days'
-        }</span></div>` : ''}
-        ${booking.rentalDays ? `<div class="info-row"><span class="info-label">Rental Days</span><span class="info-value">${booking.rentalDays} day${booking.rentalDays === 1 ? '' : 's'}</span></div>` : ''}
-        ${booking.dailyRate ? `<div class="info-row"><span class="info-label">Daily Rate</span><span class="info-value">KES ${booking.dailyRate.toLocaleString()}/day</span></div>` : ''}
-        ${booking.estimatedTotal ? `<div class="info-row" style="background:#fff7ed;padding:10px 12px;border-radius:6px;margin-top:8px;"><span class="info-label" style="color:#9f1239;font-weight:700;">Estimated Total</span><span class="info-value" style="color:#e10b0b;font-size:18px;font-weight:800;">KES ${booking.estimatedTotal.toLocaleString()}</span></div>` : ''}
-      </div>
-      ` : ''}
-
       <div class="section">
         <div class="section-title">📎 Documents</div>
         <div class="info-row"><span class="info-label">ID Document</span><span class="info-value">${booking.idDocumentPath ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div class="info-row"><span class="info-label">Driving License</span><span class="info-value">${booking.drivingLicensePath ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div class="info-row"><span class="info-label">Deposit Proof</span><span class="info-value">${booking.depositProofPath ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div class="info-row"><span class="info-label">ZIP Attached</span><span class="info-value">${attachments.length > 0 ? '✅ Yes' : '❌ No'}</span></div>
+      </div>
+
+      <!-- ✅ NEW — Statutory Declaration acceptance proof for admin -->
+      <div class="section">
+        <div class="section-title">✅ Statutory Declaration</div>
+        <div class="declaration-box">
+          <div class="decl-status">
+            ${declarationAccepted ? '✅ Customer accepted the Statutory Declaration' : '❌ Customer did NOT accept the Statutory Declaration'}
+          </div>
+          ${declarationAccepted && booking.statutoryDeclarationAcceptedAt ? `
+          <div style="margin-top: 6px; font-size: 12px; color: #64748b;">
+            Accepted on: ${formatDateTime(booking.statutoryDeclarationAcceptedAt)}
+          </div>` : ''}
+        </div>
       </div>
 
       ${booking.additionalInfo ? `
@@ -1361,52 +1355,37 @@ export const sendAdminNotification = async (
   `;
 
     const mailOptions = {
-        from:
-            process.env.EMAIL_FROM ||
-            '"Vision One Services" <bookings@visiononecarhire.com>',
+        from: process.env.EMAIL_FROM || '"Vision One Services" <bookings@visiononecarhire.com>',
         to: process.env.ADMIN_EMAIL || 'visionwanservices@gmail.com',
-        subject: `${isFestive ? '🎄 FESTIVE ' : ''}NEW BOOKING: ${booking.carType} - ${
-            booking.customerName
-        } (${booking.idNumber})${
-            booking.estimatedTotal
-                ? ` - KES ${booking.estimatedTotal.toLocaleString()}`
-                : ''
-        }`,
+        subject: `📋 New Booking: ${booking.carType} - ${booking.customerName} (${booking.idNumber})${booking.estimatedTotal ? ` - KES ${booking.estimatedTotal.toLocaleString()}` : ''}`,
         html,
-        attachments,
+        attachments
     };
 
     await transporter.sendMail(mailOptions);
-    console.log(
-        `📧 Admin notification sent for booking ${booking.id}` +
-            (isFestive ? ` [FESTIVE DEC ${booking.festiveYear}]` : '')
-    );
+    console.log(`📧 Admin notification sent for booking ${booking.id}`);
 };
 
 /* -----------------------------
    Enhanced Customer Confirmation
 --------------------------------*/
-export const sendCustomerConfirmation = async (
-    booking: BookingData,
-    zipPath: string | null
-) => {
+export const sendCustomerConfirmation = async (booking: BookingData, zipPath: string | null) => {
     const transporter = createTransporter();
     const pdfBuffer = await generateBookingPDF(booking);
-    const isFestive = booking.bookingSeason === FESTIVE_SEASON_TAG;
 
     const attachments: any[] = [
         {
             filename: `booking-confirmation-${booking.id}.pdf`,
             content: pdfBuffer,
-            contentType: 'application/pdf',
-        },
+            contentType: 'application/pdf'
+        }
     ];
 
     if (zipPath && fs.existsSync(zipPath)) {
         attachments.push({
             filename: `${booking.idNumber}_your_documents.zip`,
             path: zipPath,
-            contentType: 'application/zip',
+            contentType: 'application/zip'
         });
     }
 
@@ -1415,31 +1394,23 @@ export const sendCustomerConfirmation = async (
         attachments.push({
             filename: `bookings-${new Date().toISOString().slice(0, 10)}.xlsx`,
             path: excelPath,
-            contentType:
-                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         });
     }
 
     const mailOptions = {
-        from:
-            process.env.EMAIL_FROM ||
-            '"Vision One Services" <bookings@visiononecarhire.com>',
+        from: process.env.EMAIL_FROM || '"Vision One Services" <bookings@visiononecarhire.com>',
         to: booking.email,
-        subject: `${isFestive ? '🎄' : '✅'} Booking Confirmed: ${booking.id} - Vision One Services`,
+        subject: `✅ Booking Confirmed: ${booking.id} - Vision One Services`,
         html: generateEmailTemplate(booking),
-        attachments,
+        attachments
     };
 
     const info = await transporter.sendMail(mailOptions);
-    console.log(
-        `✅ Confirmation email sent to ${booking.email}: ${info.messageId}`
-    );
+    console.log(`✅ Confirmation email sent to ${booking.email}: ${info.messageId}`);
     return info;
 };
 
-/* -----------------------------
-   Resend Booking Confirmation
---------------------------------*/
 export const sendBookingConfirmation = async (req: Request, res: Response) => {
     try {
         const { bookingId } = req.body;
@@ -1447,16 +1418,16 @@ export const sendBookingConfirmation = async (req: Request, res: Response) => {
         if (!bookingId) {
             return res.status(400).json({
                 success: false,
-                error: 'bookingId is required',
+                error: 'bookingId is required'
             });
         }
 
-        const booking = bookings.find((b) => b.id === bookingId);
+        const booking = bookings.find(b => b.id === bookingId);
 
         if (!booking) {
             return res.status(404).json({
                 success: false,
-                error: 'Booking not found',
+                error: 'Booking not found'
             });
         }
 
@@ -1464,22 +1435,19 @@ export const sendBookingConfirmation = async (req: Request, res: Response) => {
         await sendCustomerConfirmation(booking, zipPath);
 
         if (zipPath && fs.existsSync(zipPath)) {
-            try {
-                fs.unlinkSync(zipPath);
-            } catch (cleanupErr) {
-                console.warn(`Cleanup failed for ${zipPath}:`, cleanupErr);
-            }
+            fs.unlinkSync(zipPath);
         }
 
         res.json({
             success: true,
-            message: 'Confirmation email sent successfully',
+            message: 'Confirmation email sent successfully'
         });
+
     } catch (error) {
         console.error('❌ Resend confirmation error:', error);
         res.status(500).json({
             success: false,
-            error: 'Failed to resend confirmation email',
+            error: 'Failed to resend confirmation email'
         });
     }
 };
